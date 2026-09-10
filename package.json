@@ -1,0 +1,1 @@
+{"name":"chronos-citadel-ap8-term2","private":true,"version":"2.0.0","type":"module","scripts":{"dev":"vite","build":"tsc -b && vite build"},"dependencies":{"@vitejs/plugin-react":"latest","firebase":"latest","vite":"latest","react":"latest","react-dom":"latest"},"devDependencies":{"@types/react":"latest","@types/react-dom":"latest","typescript":"5.9.2"}}
