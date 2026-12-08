@@ -2,20 +2,38 @@ import { useEffect, useMemo, useState } from 'react'
 import { levels, type Level } from './gameData'
 import type { SavedProgress } from './firebase'
 
-type Screen = 'gate' | 'map' | 'level' | 'order' | 'quiz' | 'result'
+type Screen = 'gate' | 'map' | 'level' | 'role' | 'order' | 'quiz' | 'result'
+type RoleId = 'historian' | 'strategist' | 'explorer' | 'guardian'
+type PlayerProgress = SavedProgress & { role?: RoleId }
+type PlayerRole = { id: RoleId; name: string; icon: string; color: string; title: string; description: string; power: string; detail: string }
+const roles: PlayerRole[] = [
+  { id: 'historian', name: 'The Historian', icon: '📜', color: '#ffdb79', title: 'Tagapag-ingat ng Kasaysayan', description: 'Sinisiyasat ang mga tala at ebidensiya upang maunawaan ang nakaraan.', power: 'Historical Archive', detail: 'Buksan muli ang comic lesson habang nasa Boss Battle.' },
+  { id: 'strategist', name: 'The Strategist', icon: '♟️', color: '#a9bfff', title: 'Dalubhasa sa Estratehiya', description: 'Sinusuri ang mga pagpipilian at ugnayan ng sanhi at bunga.', power: 'Eliminate', detail: 'Alisin ang isang maling pagpipilian sa kasalukuyang tanong.' },
+  { id: 'explorer', name: 'The Explorer', icon: '🧭', color: '#74e0ce', title: 'Manlalakbay ng Panahon', description: 'Tumutuklas ng mga bagong lugar, ideya, at kaalaman.', power: 'Chrono Compass', detail: 'Tingnan ang unang titik at bilang ng salita ng tamang sagot.' },
+  { id: 'guardian', name: 'The Guardian', icon: '🛡️', color: '#f3a7b8', title: 'Tagapagtanggol ng Panahon', description: 'Pinoprotektahan ang daloy ng kasaysayan at natututo sa pagkakamali.', power: 'Second Chance', detail: 'I-activate bago sumagot. Kung mali ang unang sagot, may isang pagkakataong sumubok muli.' },
+]
 
-const emptyProgress: SavedProgress = {
+const emptyProgress: PlayerProgress = {
   player: '', section: '', stars: 0, coins: 0, completed: [], scores: {},
 }
 
 const localKey = 'chronos-citadel-ap8-progress-term2-v1'
 const term1Url = 'https://chronos-citadel-ap8.vercel.app/'
-const sections = ['8-ABRAHAM', '8-ISAAC', '8-MOSES', '8-EZEKIEL', '8-ISAIAH', '9-JEREMIAH']
 const weekLabels = ['1', '2', '3', '4', '5', '6–7', '8', '9', '10']
 const weekLabel = (gate: number) => weekLabels[gate - 1] || String(gate)
-const firebaseConfigured = true
+function termLink(url: string, role?: RoleId) {
+  const target = new URL(url)
+  if (role) target.searchParams.set('role', role)
+  return target.toString()
+}
+const incomingRole = roles.find(item => item.id === new URLSearchParams(window.location.search).get('role'))?.id
+const sections = ['8-ABRAHAM', '8-ISAAC', '8-MOSES', '8-EZEKIEL', '8-ISAIAH', '9-JEREMIAH']
+// Keep Vercel branch previews from writing to the live classroom database.
+const isPreview = import.meta.env.VITE_VERCEL_ENV === 'preview' ||
+  (window.location.hostname.startsWith('chronos-citadel-term2-ap8-') && window.location.hostname.endsWith('.vercel.app'))
+const firebaseConfigured = !isPreview
 
-function readLocal(): SavedProgress {
+function readLocal(): PlayerProgress {
   try {
     const raw = localStorage.getItem(localKey)
     return raw ? { ...emptyProgress, ...JSON.parse(raw) } : emptyProgress
@@ -26,25 +44,57 @@ function readLocal(): SavedProgress {
 
 const assetHost = 'https://chronos-citadel-ap8-term2.jielumanog1208.chatgpt.site'
 const soundFiles = { chronos: `${assetHost}/sounds/chronos.mp3`, adventure: `${assetHost}/sounds/adventure.mp3`, correct: `${assetHost}/sounds/correct.mp3`, wrong: `${assetHost}/sounds/wrong.mp3`, unlock: `${assetHost}/sounds/unlock.mp3`, victory: `${assetHost}/sounds/victory.mp3` }
+type MusicKind = 'chronos' | 'adventure'
+type EffectKind = 'correct' | 'wrong' | 'unlock' | 'victory'
 let backgroundMusic: HTMLAudioElement | null = null
-function playSound(kind: keyof typeof soundFiles, volume = 0.55) {
+let backgroundKind: MusicKind | null = null
+const effects: Partial<Record<EffectKind, HTMLAudioElement>> = {}
+
+function stopBackgroundMusic() {
+  if (!backgroundMusic) return
+  backgroundMusic.pause()
+  backgroundMusic.currentTime = 0
+  backgroundMusic = null
+  backgroundKind = null
+}
+
+function startBackgroundMusic(kind: MusicKind) {
   try {
-    const sound = new Audio(soundFiles[kind])
-    sound.volume = volume
-    void sound.play()
+    if (backgroundKind !== kind) {
+      stopBackgroundMusic()
+      backgroundMusic = new Audio(soundFiles[kind])
+      backgroundMusic.loop = true
+      backgroundKind = kind
+    }
+    if (!backgroundMusic) return
+    backgroundMusic.volume = 0.14
+    void backgroundMusic.play().catch(() => undefined)
   } catch { /* sound is optional */ }
 }
 
-function startBackgroundMusic() {
-  backgroundMusic ??= new Audio(soundFiles.adventure)
-  backgroundMusic.loop = true
-  backgroundMusic.volume = 0.18
-  void backgroundMusic.play()
+function playSound(kind: EffectKind, volume = 0.9) {
+  try {
+    const sound = effects[kind] ?? new Audio(soundFiles[kind])
+    effects[kind] = sound
+    sound.pause()
+    sound.currentTime = 0
+    sound.volume = volume
+
+    const music = backgroundMusic
+    if (music) music.volume = 0.035
+    const restoreMusic = () => {
+      if (music && music === backgroundMusic) music.volume = 0.14
+    }
+    sound.onended = restoreMusic
+    sound.onerror = restoreMusic
+    void sound.play().catch(restoreMusic)
+  } catch { /* sound is optional */ }
 }
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('gate')
-  const [progress, setProgress] = useState<SavedProgress>(() => readLocal())
+  const [teacherOpen, setTeacherOpen] = useState(false)
+  const [progress, setProgress] = useState<PlayerProgress>(() => readLocal())
   const [player, setPlayer] = useState(progress.player)
   const [section, setSection] = useState(progress.section)
   const [active, setActive] = useState(0)
@@ -55,6 +105,12 @@ export default function App() {
   const [orderPicks, setOrderPicks] = useState<string[]>([])
   const [lessonViewed, setLessonViewed] = useState(false)
   const [muted, setMuted] = useState(false)
+  const [usedPower, setUsedPower] = useState(false)
+  const [hiddenChoice, setHiddenChoice] = useState<number | null>(null)
+  const [guardianReady, setGuardianReady] = useState(false)
+  const [powerNote, setPowerNote] = useState('')
+  const [reviewOpen, setReviewOpen] = useState(false)
+  const activeRole = roles.find(role => role.id === progress.role)
 
   const current = levels[active]
   const unlocked = Math.min(levels.length, Math.max(1, progress.completed.length + 1))
@@ -101,16 +157,18 @@ export default function App() {
   const go = (next: Screen) => setScreen(next)
 
   useEffect(() => {
-    if (!backgroundMusic) return
-    if (muted) backgroundMusic.pause()
-    else void backgroundMusic.play()
-  }, [muted])
+    if (muted || screen === 'gate' || teacherOpen) {
+      stopBackgroundMusic()
+      return
+    }
+    startBackgroundMusic(screen === 'map' ? 'chronos' : 'adventure')
+  }, [muted, screen, teacherOpen])
 
   function enterGame(e: React.FormEvent) {
     e.preventDefault()
     if (!player.trim() || !section) return
     setProgress(p => ({ ...p, player: player.trim(), section }))
-    if (!muted) { playSound('chronos', 0.45); startBackgroundMusic() }
+    if (!muted) startBackgroundMusic('chronos')
     go('map')
   }
 
@@ -122,12 +180,53 @@ export default function App() {
     go('level')
   }
 
+  function startMission() {
+    go(activeRole ? 'order' : 'role')
+  }
+
+  function chooseRole(id: RoleId) {
+    setProgress(p => ({ ...p, role: id }))
+    go('order')
+  }
+
+  function clearQuestionPower() {
+    setHiddenChoice(null); setGuardianReady(false); setPowerNote(''); setReviewOpen(false)
+  }
+
   function startQuiz() {
-    setQuestion(0); setScore(0); setPicked(null); go('quiz')
+    setQuestion(0); setScore(0); setPicked(null); setUsedPower(false)
+    clearQuestionPower(); go('quiz')
+  }
+
+  function activatePower() {
+    if (!activeRole || usedPower || picked !== null) return
+    const q = current.questions[question]
+    setUsedPower(true)
+    if (activeRole.id === 'historian') {
+      setReviewOpen(true)
+      setPowerNote('Historical Archive: Balikan ang comic at gamitin ang iyong natutuhan.')
+    } else if (activeRole.id === 'strategist') {
+      setHiddenChoice(q.choices.findIndex((_, i) => i !== q.answer))
+      setPowerNote('Eliminate: Inalis ang isang maling pagpipilian.')
+    } else if (activeRole.id === 'explorer') {
+      const answer = q.choices[q.answer].trim()
+      setPowerNote('Chrono Compass: Nagsisimula sa "' + answer.charAt(0).toUpperCase() + '" at may ' + answer.split(/\s+/).length + ' salita ang tamang sagot.')
+    } else {
+      setGuardianReady(true)
+      setPowerNote('Second Chance: Aktibo! May isa pang pagkakataon kung mali ang unang sagot.')
+    }
   }
 
   function selectAnswer(index: number) {
-    if (picked !== null) return
+    if (picked !== null || hiddenChoice === index || reviewOpen) return
+    if (guardianReady && index !== current.questions[question].answer) {
+      setGuardianReady(false)
+      setHiddenChoice(index)
+      setPowerNote('Second Chance: Hindi pa tama. Pumili muli bago makita ang paliwanag.')
+      if (!muted) playSound('wrong')
+      return
+    }
+    setGuardianReady(false)
     setPicked(index)
     if (index === current.questions[question].answer) {
       setScore(s => s + 1)
@@ -137,7 +236,7 @@ export default function App() {
 
   function nextQuestion() {
     if (question < current.questions.length - 1) {
-      setQuestion(q => q + 1); setPicked(null)
+      setQuestion(q => q + 1); setPicked(null); clearQuestionPower()
     } else finishLevel()
   }
 
@@ -175,11 +274,13 @@ export default function App() {
   }
 
   function resetProgress() {
-    if (!confirm('I-reset ang lahat ng stars, coins, at natapos na linggo?')) return
+    if (!confirm('I-reset ang role, stars, coins, at natapos na linggo?')) return
     const fresh = { ...emptyProgress, player: progress.player, section: progress.section }
     setProgress(fresh)
     go('map')
   }
+
+  if (teacherOpen) return <TeacherAccess onExit={() => setTeacherOpen(false)} />
 
   if (screen === 'gate') return (
     <main className="gate">
@@ -194,7 +295,8 @@ export default function App() {
           <label>Seksyon<select value={section} onChange={e => setSection(e.target.value)} required><option value="">Piliin ang section</option>{sections.map(item => <option value={item} key={item}>{item}</option>)}</select></label>
           <button className="primary" type="submit">{progress.player ? 'IPAGPATULOY ANG LARO' : 'SIMULAN ANG PAGLALAKBAY'} <b>→</b></button>
         </form>
-        <a className="term-portal" href={term1Url}>← BUMALIK SA TERM 1</a>
+        <a className="term-portal" href={termLink(term1Url, progress.role)}>← BUMALIK SA TERM 1</a>
+        <button type="button" onClick={() => setTeacherOpen(true)} style={{ marginTop: 22, border: '1px solid #7183b9', color: '#f4f7ff', background: '#142247', padding: '12px 18px', borderRadius: 12, fontWeight: 900, width: '100%' }}>🔑 TEACHER LOGIN / PREVIEW</button>
         <div className="save-note"><i className={cloud} /> {cloud === 'cloud' ? 'Cloud save ay aktibo' : cloud === 'connecting' ? 'Kinokonekta ang save…' : 'Auto-save sa device ay aktibo'}</div>
       </section>
     </main>
@@ -205,7 +307,7 @@ export default function App() {
       <header className="topbar">
         <button className="brand" onClick={() => go('map')}><span>⌛</span><b>CHRONOS CITADEL</b></button>
         <div className="stats">
-          <a className="term-switch" href={term1Url}>TERM 1</a>
+          <a className="term-switch" href={termLink(term1Url, progress.role)}>TERM 1</a>
           <span title="Chrono Stars">⭐ {progress.stars}/{totalPossible}</span>
           <span title="Chrono Coins">🪙 {progress.coins}</span>
           <button className="sound" onClick={() => setMuted(m => !m)} aria-label="Toggle sound">{muted ? '🔇' : '🔊'}</button>
@@ -213,19 +315,169 @@ export default function App() {
       </header>
 
       {screen === 'map' && <WorldMap progress={progress} unlocked={unlocked} rank={rank} openLevel={openLevel} reset={resetProgress} cloud={cloud} />}
-      {screen === 'level' && <LevelBrief level={current} viewed={lessonViewed} onView={() => setLessonViewed(true)} onOrder={() => go('order')} onBack={() => go('map')} />}
+      {screen === 'level' && <LevelBrief level={current} viewed={lessonViewed} onView={() => setLessonViewed(true)} onOrder={startMission} onBack={() => go('map')} />}
+      {screen === 'role' && <RoleSelect onSelect={chooseRole} onBack={() => go('level')} />}
       {screen === 'order' && <MiniMission level={current} picks={orderPicks} choose={chooseOrder} onBack={() => go('level')} onComplete={startQuiz} muted={muted} />}
-      {screen === 'quiz' && <Quiz level={current} number={question} score={score} picked={picked} select={selectAnswer} next={nextQuestion} />}
+      {screen === 'quiz' && <Quiz level={current} number={question} score={score} picked={picked} select={selectAnswer} next={nextQuestion} role={activeRole} usedPower={usedPower} activatePower={activatePower} hiddenChoice={hiddenChoice} powerNote={powerNote} reviewOpen={reviewOpen} closeReview={() => setReviewOpen(false)} />}
       {screen === 'result' && <Result level={current} score={score} complete={score >= 3} onMap={() => go('map')} retry={startQuiz} />}
     </main>
   )
 }
 
-function WorldMap({ progress, unlocked, rank, openLevel, reset, cloud }: { progress: SavedProgress; unlocked: number; rank: string; openLevel: (i: number) => void; reset: () => void; cloud: string }) {
+const teacherUidList = String(import.meta.env.VITE_TEACHER_UIDS || '').split(',').map(uid => uid.trim()).filter(Boolean)
+
+async function signInTeacher(email: string, password: string): Promise<() => Promise<void>> {
+  if (!teacherUidList.length) throw new Error('Teacher account is not configured.')
+  const { initializeApp, getApps } = await import('firebase/app')
+  const { getAuth, setPersistence, inMemoryPersistence, signInWithEmailAndPassword, signOut } = await import('firebase/auth')
+  const app = getApps().find(item => item.name === 'chronos-teacher') ?? initializeApp({
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyANdORz2QkvFXG11XhlQR69DoIraSGavZ8',
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'chronos-citadel-ap8-term2.firebaseapp.com',
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'chronos-citadel-ap8-term2',
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'chronos-citadel-ap8-term2.firebasestorage.app',
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '751722792038',
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || '1:751722792038:web:447c91ad0872e66340d9a7',
+  }, 'chronos-teacher')
+  const auth = getAuth(app)
+  await setPersistence(auth, inMemoryPersistence)
+  const credential = await signInWithEmailAndPassword(auth, email.trim(), password)
+  if (!teacherUidList.includes(credential.user.uid)) {
+    await signOut(auth)
+    throw new Error('Not an approved teacher account.')
+  }
+  return () => signOut(auth)
+}
+
+function TeacherAccess({ onExit }: { onExit: () => void }) {
+  const [authorized, setAuthorized] = useState(false)
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [logout, setLogout] = useState<(() => Promise<void>) | null>(null)
+  const login = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (busy) return
+    setBusy(true); setError('')
+    try {
+      const endSession = await signInTeacher(email, password)
+      setLogout(() => endSession); setPassword(''); setAuthorized(true)
+    } catch {
+      setError('Hindi makapag-login. Tiyaking tama ang credentials at naka-configure ang approved teacher account.')
+    } finally { setBusy(false) }
+  }
+  if (authorized) return <TeacherDashboard onExit={async () => {
+    if (logout) { try { await logout() } catch { /* discard local teacher view */ } }
+    setAuthorized(false); onExit()
+  }} />
+  return <main className="gate"><section className="gate-card">
+    <p className="eyebrow">CHRONOS CITADEL • TEACHER ACCESS</p><h2 style={{ fontSize: '2rem', margin: '0 0 12px' }}>Teacher Login</h2>
+    <p className="intro">Suriin ang lahat ng comic lessons, mini-games at Boss Battles nang walang student rewards o pagbabago sa progress.</p>
+    <form onSubmit={login}>
+      <label>Teacher email<input type="email" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} required /></label>
+      <label>Password<input type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required /></label>
+      <button className="primary" disabled={busy || !teacherUidList.length} type="submit">{busy ? 'Nagla-login…' : 'MAG-LOGIN'}</button>
+    </form>
+    {!teacherUidList.length && <p className="hint">Hindi pa naka-configure ang approved teacher account.</p>}
+    {error && <p role="alert" style={{ color: '#ffb2b9' }}>{error}</p>}
+    {isPreview && <button type="button" onClick={() => setAuthorized(true)} style={{ marginTop: 16, padding: '12px 18px', width: '100%', borderRadius: 12, border: '1px solid #72dfbb', background: '#17473e', color: '#fff', fontWeight: 900 }}>OPEN TEACHER DEMO (PREVIEW ONLY)</button>}
+    <button className="back" type="button" disabled={busy} onClick={onExit} style={{ marginTop: 24 }}>← Student Login</button>
+  </section></main>
+}
+
+type TeacherView = 'overview' | 'comic' | 'mini' | 'quiz' | 'answers'
+
+function TeacherDashboard({ onExit }: { onExit: () => void }) {
+  const [index, setIndex] = useState(0)
+  const [view, setView] = useState<TeacherView>('overview')
+  const [miniPicks, setMiniPicks] = useState<string[]>([])
+  const [miniDone, setMiniDone] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const [question, setQuestion] = useState(0)
+  const [picked, setPicked] = useState<number | null>(null)
+  const [score, setScore] = useState(0)
+  const [quizDone, setQuizDone] = useState(false)
+  const level = levels[index]
+  const open = (next: TeacherView) => {
+    setView(next); setMiniPicks([]); setMiniDone(false); setAttempt(a => a + 1)
+    setQuestion(0); setPicked(null); setScore(0); setQuizDone(false)
+  }
+  const tabs: { id: TeacherView; label: string }[] = [
+    { id: 'overview', label: 'Overview' }, { id: 'comic', label: '📖 Comic' },
+    { id: 'mini', label: '🎮 Mini-game' }, { id: 'quiz', label: '⚔️ Boss Battle' }, { id: 'answers', label: '✓ Answer Key' },
+  ]
+  const control = (active: boolean): React.CSSProperties => ({ border: '1px solid ' + (active ? '#ffd85a' : '#52689d'), borderRadius: 10, padding: '10px 14px', color: active ? '#111936' : '#f8fbff', background: active ? '#ffd85a' : '#16234b', fontWeight: 900 })
+  return <main className="app-shell">
+    <header className="topbar"><button className="brand" onClick={() => open('overview')}><span>⌛</span><b>TEACHER ACCESS • TERM 2</b></button><button type="button" style={control(false)} onClick={onExit}>Logout</button></header>
+    <div className="map-page" style={{ paddingBottom: 30 }}>
+      <section className="hero-panel"><div><p className="eyebrow">TEACHER PREVIEW • ALL GATES UNLOCKED</p><h2>Teacher Dashboard — Term 2</h2><p>Direktang buksan at subukan ang anumang aralin. Walang student progress, stars o coins na mababago.</p><p><a className="term-switch" href={term1Url}>← Term 1</a></p></div></section>
+      <section style={{ marginTop: 20, display: 'grid', gap: 10, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))' }} aria-label="Pumili ng linggo">
+        {levels.map((item, i) => <button type="button" key={item.week} aria-pressed={index === i} onClick={() => { setIndex(i); open('overview') }} style={{ ...control(index === i), textAlign: 'left' }}> {item.icon} Linggo {weekLabel(item.week)}<small style={{ display: 'block', marginTop: 5 }}>{item.realm}</small></button>)}
+      </section>
+      <section style={{ marginTop: 26, padding: 20, borderRadius: 18, background: '#111d3c', border: '1px solid #52689d' }}>
+        <p className="eyebrow">LINGGO {weekLabel(level.week)}</p><h2 style={{ marginTop: 0 }}>{level.title}</h2>
+        <nav aria-label="Teacher preview activities" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>{tabs.map(tab => <button type="button" key={tab.id} aria-pressed={view === tab.id} style={control(view === tab.id)} onClick={() => open(tab.id)}>{tab.label}</button>)}</nav>
+        {view === 'overview' && <p className="hint">{level.subtitle} — Piliin ang comic, mini-game, Boss Battle o answer key sa itaas. Hindi kailangang kumpletuhin ang ibang activity.</p>}
+        {view === 'comic' && <img src={level.image} alt={'Comic lesson para sa Linggo ' + level.week} style={{ display: 'block', width: '100%', marginTop: 16, borderRadius: 10 }} />}
+        {view === 'answers' && <div style={{ display: 'grid', gap: 12, marginTop: 16 }}>
+          <h3>Boss Battle — Mga Sagot at Paliwanag</h3>
+          {level.questions.map((q, i) => <article key={i} style={{ padding: 16, border: '1px solid #52689d', borderRadius: 12, background: '#0b1530' }}>
+            <strong>{i + 1}. {q.prompt}</strong>
+            <ol type="A">{q.choices.map((choice, j) => <li key={j} style={{ color: j === q.answer ? '#8ceab5' : '#d7dff0', fontWeight: j === q.answer ? 900 : 500 }}>{choice}{j === q.answer ? ' ✓' : ''}</li>)}</ol>
+            <p style={{ color: '#aebcdb' }}>{q.explanation}</p>
+          </article>)}
+        </div>}
+        {view === 'mini' && <div key={index + '-' + attempt}>
+          {miniDone ? <div style={{ marginTop: 18 }}><p>✓ Natapos ang preview ng mini-game.</p><button style={control(false)} onClick={() => open('mini')}>Subukan Muli</button> <button style={control(true)} onClick={() => open('quiz')}>Buksan ang Boss Battle</button></div> :
+            <MiniMission level={level} picks={miniPicks} choose={item => {
+              if (miniPicks.includes(item)) return
+              if (level.orderItems[miniPicks.length] !== item) { setMiniPicks([]); return }
+              const next = [...miniPicks, item]; setMiniPicks(next)
+              if (next.length === level.orderItems.length) setMiniDone(true)
+            }} onBack={() => open('overview')} onComplete={() => setMiniDone(true)} muted={true} />}
+        </div>}
+        {view === 'quiz' && (quizDone ? <div style={{ marginTop: 18 }}><h3>Preview Result: {score}/{level.questions.length}</h3><p>Hindi ito naitala bilang student score.</p><button style={control(false)} onClick={() => open('quiz')}>Subukan Muli</button> <button style={control(true)} onClick={() => open('answers')}>Tingnan ang Answer Key</button></div> :
+          <Quiz level={level} number={question} score={score} picked={picked} select={i => {
+            if (picked !== null) return
+            setPicked(i); if (i === level.questions[question].answer) setScore(value => value + 1)
+          }} next={() => {
+            if (question + 1 === level.questions.length) setQuizDone(true)
+            else { setQuestion(q => q + 1); setPicked(null) }
+          }} usedPower={false} activatePower={() => {}} hiddenChoice={null} powerNote="" reviewOpen={false} closeReview={() => {}} />)}
+      </section>
+    </div>
+  </main>
+}
+
+function RoleSelect({ onSelect, onBack }: { onSelect: (id: RoleId) => void; onBack: () => void }) {
+  const [selected, setSelected] = useState<RoleId | null>(incomingRole ?? null)
+  return <div className="challenge-page">
+    <button className="back" onClick={onBack}>← Bumalik sa Comic Lesson</button>
+    <p className="eyebrow">CHRONOS GUILD • CHARACTER SELECTION</p>
+    <h2>Piliin ang Iyong Role</h2>
+    <p className="hint">Nagpapatuloy ang iyong misyon mula Term 1. Piliin o kumpirmahin ang iyong karakter. Magagamit ang natatanging kakayahan nang isang beses sa bawat Boss Battle.</p>
+    <div role="group" aria-label="Mga karakter" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 250px), 1fr))', gap: 14, margin: '24px 0' }}>
+      {roles.map(role => <button key={role.id} type="button" aria-pressed={selected === role.id} onClick={() => setSelected(role.id)} style={{ padding: 22, textAlign: 'left', borderRadius: 18, background: selected === role.id ? '#253a64' : '#121f43', color: '#f8fbff', border: '2px solid ' + (selected === role.id ? role.color : '#536996'), boxShadow: selected === role.id ? '0 0 18px ' + role.color + '44' : '0 10px 24px #0004' }}>
+        <span aria-hidden="true" style={{ display: 'block', fontSize: '3rem', marginBottom: 8 }}>{role.icon}</span>
+        <strong style={{ display: 'block', fontSize: '1.4rem', color: role.color }}>{role.name}</strong>
+        <small style={{ color: '#c2cde8', fontWeight: 800 }}>{role.title}</small>
+        <p style={{ lineHeight: 1.5 }}>{role.description}</p>
+        <strong style={{ color: role.color }}>{role.power}</strong>
+        <p style={{ marginBottom: 0, lineHeight: 1.5 }}>{role.detail}</p>
+        {selected === role.id && <p style={{ color: role.color, fontWeight: 900, marginBottom: 0 }}>✓ Napiling karakter</p>}
+      </button>)}
+    </div>
+    <button className="primary" type="button" disabled={!selected} style={{ padding: '14px 24px', borderRadius: 12, opacity: selected ? 1 : .5 }} onClick={() => { if (selected) onSelect(selected) }}>SIMULAN ANG MISYON →</button>
+    <p className="hint">Ang role, stars at coins ay para sa formative practice, hindi direktang marka sa asignatura.</p>
+  </div>
+}
+
+function WorldMap({ progress, unlocked, rank, openLevel, reset, cloud }: { progress: PlayerProgress; unlocked: number; rank: string; openLevel: (i: number) => void; reset: () => void; cloud: string }) {
+  const role = roles.find(item => item.id === progress.role)
   return <div className="map-page">
     <section className="hero-panel">
       <div><p className="eyebrow">MALIGAYANG PAGBABALIK, {progress.player.toUpperCase()}!</p><h2>Ang Mapa ng Ikalawang Kampanya</h2><p>Bawat gate ay may tatlong hamon: Suri-Aral, Mini-Mission, at Boss Battle.</p></div>
-      <div className="player-rank"><small>KASALUKUYANG RANGGO</small><strong>{rank}</strong><span>{progress.completed.length}/{levels.length} tarangkahan</span></div>
+      <div className="player-rank"><small>KASALUKUYANG RANGGO</small><strong>{rank}</strong><span>{progress.completed.length}/{levels.length} tarangkahan</span>{role && <div style={{ marginTop: 12, borderTop: '1px solid #6d83be55', paddingTop: 10 }}><small>AKING ROLE</small><strong style={{ fontFamily: 'inherit', fontSize: '1rem', color: role.color }}>{role.icon} {role.name}</strong><span>{role.power}</span></div>}</div>
     </section>
     <section className="map-path" aria-label="Mga linggo">
       {levels.map((level, index) => {
@@ -310,15 +562,23 @@ function FactMission({ level, facts, onBack, onComplete, muted }: { level: Level
   return <div className="challenge-page"><button className="back" onClick={onBack}>← Bumalik</button><p className="eyebrow">HAMON 02 • {level.miniTitle.toUpperCase()}</p><h2>Fact o Bluff?</h2><div className="fact-card"><small>{index + 1} / {facts.length}</small><p>{facts[index].statement}</p><div><button onClick={() => choose(true)}>✓ FACT</button><button onClick={() => choose(false)}>✕ BLUFF</button></div><em>{message}</em></div></div>
 }
 
-function Quiz({ level, number, score, picked, select, next }: { level: Level; number: number; score: number; picked: number | null; select: (i: number) => void; next: () => void }) {
+function Quiz({ level, number, score, picked, select, next, role, usedPower, activatePower, hiddenChoice, powerNote, reviewOpen, closeReview }: { level: Level; number: number; score: number; picked: number | null; select: (i: number) => void; next: () => void; role?: PlayerRole; usedPower: boolean; activatePower: () => void; hiddenChoice: number | null; powerNote: string; reviewOpen: boolean; closeReview: () => void }) {
   const q = level.questions[number]
   return <div className="quiz-page">
     <div className="quiz-head"><span>BOSS BATTLE • LINGGO {weekLabel(level.week)}</span><b>{number + 1} / {level.questions.length}</b></div>
     <div className="progress-bar"><i style={{width: `${((number + 1) / level.questions.length) * 100}%`, background: level.color}} /></div>
+    {role && <section style={{ margin: '16px 0', padding: 16, borderRadius: 14, background: '#121f43', border: '1px solid ' + role.color }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
+        <div><strong style={{ color: role.color }}>{role.icon} {role.name}</strong><p style={{ margin: '4px 0', fontSize: '.85rem' }}>{role.detail}</p></div>
+        <button type="button" disabled={usedPower || picked !== null} onClick={activatePower} style={{ padding: '10px 14px', borderRadius: 10, background: role.color, color: '#101936', border: 0, fontWeight: 900, opacity: usedPower || picked !== null ? .55 : 1 }}>{usedPower ? 'Power Used' : role.power + ' • 1/1'}</button>
+      </div>
+      {powerNote && <p role="status" style={{ margin: '10px 0 0', color: role.color }}>{powerNote}</p>}
+    </section>}
+    {reviewOpen && <div className="comic-modal" role="dialog" aria-modal="true" aria-label="Historical Archive"><div><button className="close" onClick={closeReview} aria-label="Isara ang comic">×</button><img src={level.image} alt={'Comic lesson para sa Linggo ' + level.week} /><button className="primary" onClick={closeReview}>BUMALIK SA TANONG</button></div></div>}
     <section className="question-card"><div className="boss-avatar">{level.icon}</div><p className="eyebrow">CHRONOS QUESTION</p><h2>{q.prompt}</h2>
       <div className="choices">{q.choices.map((choice, i) => {
         const state = picked === null ? '' : i === q.answer ? 'correct' : i === picked ? 'wrong' : 'dim'
-        return <button className={state} onClick={() => select(i)} key={choice}><span>{String.fromCharCode(65 + i)}</span>{choice}</button>
+        return <button className={state} disabled={hiddenChoice === i || picked !== null} style={hiddenChoice === i ? { opacity: .35, textDecoration: 'line-through' } : undefined} onClick={() => select(i)} key={choice}><span>{String.fromCharCode(65 + i)}</span>{hiddenChoice === i ? 'Inalis na pagpipilian' : choice}</button>
       })}</div>
       {picked !== null && <div className={picked === q.answer ? 'feedback good' : 'feedback bad'}><b>{picked === q.answer ? 'Tama! Nadagdagan ang iyong Chrono Energy.' : 'Hindi iyon ang tamang sagot.'}</b><p>{q.explanation}</p><button onClick={next}>{number === level.questions.length - 1 ? 'Tingnan ang Resulta' : 'Susunod na Tanong'} →</button></div>}
     </section>
@@ -335,3 +595,4 @@ function Result({ level, score, complete, onMap, retry }: { level: Level; score:
     <div className="result-actions"><button onClick={retry}>Subukan Muli</button><button className="primary" onClick={onMap}>Bumalik sa Mapa</button></div>
   </section></div>
 }
+
